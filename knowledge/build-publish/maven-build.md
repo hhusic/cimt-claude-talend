@@ -239,3 +239,145 @@ mvn clean package \
 - JDK 17 (Studio-bundled Zulu): `${JAVA_HOME}`
 - Maven 3.9 (`brew install maven`)
 - Set `JAVA_HOME` to the Zulu path before invoking `mvn`.
+
+---
+
+## Verified end-to-end on Linux (Rocky 9.x), R2025-10 — 2026-06
+
+A full headless build (and TMC publish) of a single batch job was verified on
+Rocky Linux 9.x with the Zero-Install CommandLine. The macOS notes above hold;
+the Linux-specific facts and traps below were confirmed empirically. **Anonymized**
+— substitute your own project/component names.
+
+### Toolchain
+
+- **JDK 17** (the Studio-bundled Zulu is fine). Export `JAVA_HOME` + add to `PATH`.
+- **Maven 3.9+** — install the Apache binary; distro packages may ship only 3.6.x,
+  which is too old. Verify `mvn -v` reports Java 17.
+- **CI Builder version is dictated by the R-code.** Read the exact value from the
+  monthly update's `PATCH_RELEASE_NOTE.html`
+  (`https://update.talend.com/Studio/8/updates/<R-CODE>/PATCH_RELEASE_NOTE.html`)
+  — it states e.g. *"Use Talend CI Builder version 8.0.24 …"*. For **R2025-10 →
+  builder `8.0.24`**. Do not guess; the value moves per month.
+- **cloud-publisher has its own version line** — there is no `8.0.24`
+  cloudpublisher. `8.0.13` is the verified, widely-cached version and works against
+  R2025-10. Only the *builder* plugin version is R-code-locked.
+
+### `maven_user_settings.xml` (the one piece most likely to be broken)
+
+The `org.talend.ci` plugins are **not on Maven Central**. A working settings file
+needs two things:
+
+1. A writable **Linux** `localRepository` (a copied Windows path like
+   `C:/Talend/...` silently breaks everything).
+2. The Talend **studio-libraries group** repo declared as **both** `<repository>`
+   and `<pluginRepository>` (a Central mirror alone cannot resolve the plugins or
+   their Talend-only dependencies):
+
+   ```xml
+   <id>central-talend</id>
+   <url>https://talend-update.talend.com/nexus/content/groups/studio-libraries/</url>
+   ```
+
+   Put it in an `<activeProfiles>`-activated profile. Keep a Central mirror for
+   speed on `central` if you like; the Talend repo has its own id so it is not
+   mirrored away.
+
+### Zero-Install provisioning — and the license gate
+
+`builder:install` (run once per R-code from any dir, with `-Dlicense.path` +
+`-Dtalend.studio.p2.update=<P2 for the R-code>`) downloads the Lite CI product
+and then runs a second, **license-gated** *"upgrade Commandline"* phase that
+installs the actual CommandLine application + fabric features (this can take
+~15 min).
+
+- An **expired license** aborts the upgrade phase with `ERROR: License is
+  expired` → `A fatal error has occured, exiting...`, leaving the install
+  **incomplete**. The downstream symptom is misleading: `generateAllPoms`/`package`
+  fail with `Application "org.talend.commandline.CommandLine" could not be found in
+  the registry`. The real fix is a current license, then re-run `install`
+  (`-Dinstaller.clean=true` to rebuild from scratch).
+- The install dir lands at `${user.home}/.installation/.commandline_8`.
+
+### Generate POMs from the REPO ROOT, not the project dir
+
+`builder:generateAllPoms` scans the **child directories of the cwd** for
+`talend.project`. Run it from the checkout root (whose children include the
+project folder). Run inside the project folder and it fails with
+`No valid talend projects` / `Not valid folder (no talend project) in: code`.
+Use `generateAllPoms` (it runs without a project POM, `requiresProject=false`),
+**not** `:generate` (that goal needs a POM in the cwd and aborts with
+`there is no POM in this directory`).
+
+### Custom components: `USER_COMPONENTS_FOLDER` (and a compile-time trap)
+
+The headless CommandLine runs with `-data <repo-root>` and reads its code-gen
+settings from that workspace's `.metadata`. To make custom components resolvable,
+write, **before** generating:
+
+```
+<repo-root>/.metadata/.plugins/org.eclipse.core.runtime/.settings/org.talend.designer.codegen.prefs
+  eclipse.preferences.version=1
+  USER_COMPONENTS_FOLDER=/abs/path/to/user-components
+```
+
+Symptoms when missing or stale:
+
+1. Code-gen logs `WARN ... Component is missing: <tXxx>`. With
+   `-Dstudio.error.on.component.missing=false` the build proceeds past this
+   (turning the hard error into a warning) …
+2. … and then **fails at compile** with `<root-package> cannot be resolved`
+   (e.g. `de.<vendor>.<comp>.… cannot be resolved`) — the component's runtime
+   classes/output-struct were never generated.
+
+**Two-phase, two invocations.** Generate POMs *with the components present*, then
+build in a **separate** `mvn` invocation. The CommandLine installs each
+component's jars into the local `.m2` and writes the matching `<dependency>`
+entries into the generated job POMs (`org.talend.libraries:…`,
+`<vendor-group>:…`). If you generate without components, those `<dependency>`
+lines are absent; and even within a single `clean package` reactor, a POM
+regenerated mid-build comes too late — Maven already built the classpath from the
+stale on-disk POM. The reliable sequence is:
+
+```
+generateAllPoms   # writes POMs incl. component deps  (separate mvn run)
+clean package     # fresh reactor reads the new POMs   (separate mvn run)
+```
+
+### First headless open migrates the project
+
+The first time the CommandLine opens a workspace it runs the R-code migration
+tasks, rewriting potentially **many** unrelated `.item`/`.properties` and touching
+`.project` / `talend.project` / `.gitignore`. This is the same migration Studio
+would apply — but on a CI checkout it shows up as a large dirty diff. In CI,
+`git reset --hard @{u}` before each run discards it; never commit this churn.
+
+### Minimal verified command set (Linux, R2025-10)
+
+```bash
+export JAVA_HOME=/path/to/jdk17; export PATH="$JAVA_HOME/bin:/opt/maven/bin:$PATH"
+S=/opt/talend/ci/maven_user_settings.xml
+L=/opt/talend/ci/license
+P2=https://update.talend.com/Studio/8/updates/R2025-10
+
+# 1) once per R-code
+( cd /opt/talend/ci && mvn org.talend.ci:builder-maven-plugin:8.0.24:install \
+    -Dtalend.studio.p2.update=$P2 -Dlicense.path=$L -s $S )
+
+# 2) wire USER_COMPONENTS_FOLDER (see above), then from the REPO ROOT:
+mvn org.talend.ci:builder-maven-plugin:8.0.24:generateAllPoms \
+  -Dgeneration.type=local -Dlicense.path=$L -Dtalend.studio.p2.update=$P2 \
+  -Dstudio.error.on.component.missing=false -s $S -N
+
+# 3) build one job (separate invocation)
+mvn -f <project>/poms/pom.xml clean package -fae -am \
+  -pl jobs/process/<group>/<job>_<ver> \
+  -Dgeneration.type=local -Dlicense.path=$L -Dtalend.studio.p2.update=$P2 \
+  -Dstudio.error.on.component.missing=false -s $S
+
+# 4) publish (cloud-publisher line, NOT 8.0.24)
+mvn org.talend.ci:cloudpublisher-maven-plugin:8.0.13:publish \
+  -f <project>/poms/pom.xml -pl jobs/process/<group>/<job>_<ver> -s $S \
+  -Dservice.url=https://tmc.eu.cloud.talend.com/inventory/ \
+  -Dcloud.token=<PAT> -Dcloud.publisher.workspace=<ws> -Dcloud.publisher.environment=<env>
+```

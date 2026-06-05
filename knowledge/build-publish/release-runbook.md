@@ -213,3 +213,29 @@ If the commit doesn't match: see [item-properties-touch.md](../conventions/item-
 - Same workflow for **batch jobs** (`process/i1xx`–`i4xx`) — never proven end-to-end via the headless flow yet.
 
 These are the things the proper Azure Pipelines setup needs to absorb. Until then, this runbook is the source of truth.
+
+---
+
+## Linux note (verified, R2025-10, 2026-06)
+
+This runbook's prereqs are macOS-flavoured. On Linux (verified Rocky 9.x) the
+same flow works with these deltas — full detail and traps in
+[maven-build.md](maven-build.md#verified-end-to-end-on-linux-rocky-9x-r2025-10--2026-06):
+
+- **Maven**: install the Apache 3.9+ binary (distro packages may be 3.6.x). Set
+  `JAVA_HOME` to a JDK 17 (the bundled Zulu is fine) and add both to `PATH`.
+- **CI Builder version is R-code-locked** — read it from the R-code's
+  `PATCH_RELEASE_NOTE.html` (R2025-10 → `8.0.24`). cloud-publisher uses a
+  separate line (`8.0.13`).
+- **`generateAllPoms` runs from the checkout root**, not the project folder
+  (it scans the cwd's children for `talend.project`).
+- **Custom components** must be wired via `USER_COMPONENTS_FOLDER` in the
+  workspace `org.talend.designer.codegen.prefs` *before* generating, or the
+  build compiles to `<pkg> cannot be resolved`.
+- **A valid (non-expired) license is mandatory** — an expired one aborts the
+  `builder:install` upgrade phase and leaves the CommandLine unusable.
+- Generate and package as **two separate `mvn` invocations** (POMs must be
+  regenerated with components present, then read fresh by the build reactor).
+
+For a fully wired, opt-in-publish reference implementation of this flow, see the
+ZEP project's `ci/talend-ci-publish.sh` (deployed at `/opt/talend/ci/`).
