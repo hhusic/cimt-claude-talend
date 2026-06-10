@@ -15,6 +15,7 @@ How Talend Studio and its artifacts actually work. No project-level choice invol
 - [`git-workflow.md`](mechanics/git-workflow.md) — Feature branch discipline, worktrees alongside Studio, push protocol.
 - [`operational-vs-documentation.md`](mechanics/operational-vs-documentation.md) — Read-live principle: build/deploy/promote/review must read live state; documentation may cache with explicit staleness markers.
 - [`scratch-files.md`](mechanics/scratch-files.md) — Where Claude's temporary working files go: `.claude/tmp/` (gitignored, invisible to Studio's Git Staging).
+- [`thttprequest-preemptive-auth.md`](mechanics/thttprequest-preemptive-auth.md) — `tHttpRequest` `NEED_AUTHENTICATION` is reactive (`java.net.Authenticator`, fires only on a `401`); servers that answer `404` instead (e.g. Gitea private repos) never get the credentials. Fix: send Basic auth preemptively via an explicit `Authorization` header.
 
 ## `patterns/` — Layer 2b: Optional patterns
 
